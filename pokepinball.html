@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#101b2a">
+<title>PokéPinball — Kanto Field</title>
+<style>
+:root{color-scheme:dark;--ink:#eaf3ff;--muted:#9eb1c8;--gold:#ffd45a;--green:#58d68d}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101b2a;color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,sans-serif;touch-action:none}
+#app{height:100dvh;display:flex;flex-direction:column;max-width:620px;margin:auto;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
+header{display:flex;align-items:center;justify-content:space-between;padding:10px 2px 8px;gap:8px}
+.brand{font-weight:900;letter-spacing:.04em;font-size:18px}.brand span{color:var(--gold)}
+.stats{display:flex;gap:7px}.stat{background:#1c2b40;border:1px solid #30445f;border-radius:10px;padding:5px 9px;text-align:center;min-width:66px}.stat small{display:block;color:var(--muted);font-size:9px;text-transform:uppercase;letter-spacing:.08em}.stat b{font-size:15px;font-variant-numeric:tabular-nums}
+#status{height:34px;display:flex;align-items:center;justify-content:center;color:#c7d6e9;font-size:12px;text-align:center}
+#cabinet{position:relative;flex:1;min-height:0;display:flex;justify-content:center;align-items:stretch}
+canvas{height:100%;width:auto;max-width:100%;aspect-ratio:420/720;border:3px solid #526780;border-radius:18px;background:#132c37;box-shadow:0 14px 40px #0008;touch-action:none}
+#overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+#message{display:none;background:#0d1826ed;border:1px solid #607a97;border-radius:16px;padding:15px 18px;text-align:center;max-width:82%;box-shadow:0 8px 30px #0009}
+#message.show{display:block}#message strong{display:block;font-size:20px;color:var(--gold);margin-bottom:5px}#message span{font-size:12px;color:#d5e3f4}
+.controls{display:flex;gap:10px;justify-content:space-between;padding:10px 0 5px}
+.control{height:58px;flex:1;border-radius:14px;border:1px solid #48617d;background:linear-gradient(#263b55,#1a2a40);color:white;font-weight:800;font-size:13px;box-shadow:inset 0 1px #ffffff20;touch-action:none;user-select:none}
+.control:active,.control.down{background:linear-gradient(#3e6283,#28425e);transform:translateY(1px)}
+.control.launch{max-width:90px;color:var(--gold);border-color:#9c8144}
+footer{font-size:10px;color:#8195ad;text-align:center;padding:3px 0 8px}
+@media(min-height:850px){.controls{padding-top:14px}.control{height:66px}}
+</style>
+</head>
+<body>
+<div id="app">
+<header><div class="brand">POKÉ<span>PINBALL</span></div><div class="stats">
+<div class="stat"><small>Score</small><b id="score">000000</b></div>
+<div class="stat"><small>Balls</small><b id="balls">3</b></div>
+<div class="stat"><small>Pokédex</small><b id="dex">0</b></div>
+</div></header>
+<div id="status">Hold LAUNCH to charge, release to fire. Tap both flippers to keep the ball alive.</div>
+<div id="cabinet"><canvas id="game" width="420" height="720" aria-label="PokéPinball game table"></canvas><div id="overlay"><div id="message"><strong id="msgTitle">Ready?</strong><span id="msgBody">Tap to begin</span></div></div></div>
+<div class="controls">
+<button class="control" id="left">◀ LEFT FLIPPER</button>
+<button class="control launch" id="launch">LAUNCH</button>
+<button class="control" id="right">RIGHT FLIPPER ▶</button>
+</div>
+<footer>Prototype 0.1 · Original placeholder art · Progress saves on this device</footer>
+</div>
+<script>
+(() => {
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+const $=id=>document.getElementById(id);
+const W=420,H=720;
+let score=0,balls=3,caught=[],running=false,gameOver=false,charge=0,charging=false,shake=0;
+let ball=null, leftHeld=false,rightHeld=false,spawnHits=0,encounter=null,encounterHits=0,toastTimer=0;
+const bumpers=[{x:135,y:205,r:34,flash:0},{x:285,y:205,r:34,flash:0},{x:210,y:300,r:38,flash:0}];
+const targets=[{x:88,y:365,w:48,h:16,hit:0},{x:332,y:365,w:48,h:16,hit:0},{x:210,y:405,w:58,h:15,hit:0}];
+const walls=[
+ [[42,38],[378,38]],[[42,38],[42,535]],[[378,38],[378,535]],
+ [[42,535],[100,625]],[[378,535],[320,625]]
+];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function newBall(){ball={x:352,y:615,vx:0,vy:0,r:9,launched:false,trail:[]};}
+newBall();
+function updateHud(){ $('score').textContent=String(score).padStart(6,'0');$('balls').textContent=balls;$('dex').textContent=caught.length;}
+function show(title,body){$('msgTitle').textContent=title;$('msgBody').textContent=body;$('message').classList.add('show');}
+function hide(){ $('message').classList.remove('show');}
+function launch(){if(gameOver){score=0;balls=3;caught=[];gameOver=false;newBall();updateHud();hide();return;}if(!ball||ball.launched)return;ball.launched=true;ball.vx=-1.1;ball.vy=-(8+charge*.12);charge=0;charging=false;hide();}
+function startCharge(){if(!ball||ball.launched||gameOver)return;charging=true;}
+function releaseCharge(){if(charging){launch();}}
+function addScore(n){score+=n;updateHud();}
+function spawn(){if(!encounter){const pool=[['CATERPIE','🐛'],['PIDGEY','🐦'],['RATTATA','🐭'],['PIKACHU','⚡']];let p=pool[Math.floor(Math.random()*pool.length)];encounter={name:p[0],emoji:p[1]};encounterHits=0;showWild();}}
+function showWild(){ $('status').textContent=`WILD ${encounter.name.toLowerCase()}! Hit the center capture target ${3-encounterHits} more time(s).`;toastTimer=150;}
+function capture(){if(!encounter)return;encounterHits++;addScore(500);if(encounterHits>=3){if(!caught.includes(encounter.name))caught.push(encounter.name);addScore(1500);$('status').textContent=`${encounter.name} was caught!`;encounter=null;encounterHits=0;updateHud();toastTimer=180;}else showWild();}
+function drain(){balls--;updateHud();if(balls<=0){gameOver=true;show('GAME OVER',`Final score: ${score.toLocaleString()} · Tap LAUNCH to play again`);$('status').textContent='Game over — your Pokédex is saved for this session.';}else{newBall();show('BALL SAVED',`${balls} balls remaining · Hold LAUNCH to fire again`);$('status').textContent='Ball drained. Get ready for the next one.';}}
+function reflectSegment(p,a,b,restitution=0.82){let dx=b[0]-a[0],dy=b[1]-a[1],t=clamp(((p.x-a[0])*dx+(p.y-a[1])*dy)/(dx*dx+dy*dy),0,1),cx=a[0]+t*dx,cy=a[1]+t*dy,ox=p.x-cx,oy=p.y-cy,d=Math.hypot(ox,oy);if(d<p.r){let nx=d?ox/d:0,ny=d?oy/d:-1,vel=p.vx*nx+p.vy*ny;if(vel<0){p.vx-=(1+restitution)*vel*nx;p.vy-=(1+restitution)*vel*ny;}let push=p.r-d;p.x+=nx*push;p.y+=ny*push;}}
+function hitCircle(p,c){let dx=p.x-c.x,dy=p.y-c.y,d=Math.hypot(dx,dy),min=p.r+c.r;if(d<min){let nx=dx/(d||1),ny=dy/(d||1),vn=p.vx*nx+p.vy*ny;if(vn<0){p.vx-=1.85*vn*nx;p.vy-=1.85*vn*ny;}p.vx+=nx*1.7;p.vy+=ny*1.7;p.x=c.x+nx*(min+.2);p.y=c.y+ny*(min+.2);c.flash=9;addScore(100);shake=3;}}
+function hitTarget(p,t){if(p.x>t.x-t.w/2-p.r&&p.x<t.x+t.w/2+p.r&&p.y>t.y-8&&p.y<t.y+8&&p.vy<0){p.vy=Math.abs(p.vy)*.9+2.2;p.vx+=(p.x-t.x)*.025;t.hit=8;addScore(250);spawnHits++;if(spawnHits>=5){spawnHits=0;spawn();}}}
+function flipper(p,left,held){const pivot=left?[125,595]:[295,595],length=94;let angle=left?(held?-0.62:0.22):(held?Math.PI+0.62:Math.PI-0.22);let tip=[pivot[0]+Math.cos(angle)*length,pivot[1]+Math.sin(angle)*length];reflectSegment(p,pivot,tip,.92);let dx=tip[0]-pivot[0],dy=tip[1]-pivot[1],t=clamp(((p.x-pivot[0])*dx+(p.y-pivot[1])*dy)/(length*length),0,1),cx=pivot[0]+t*dx,cy=pivot[1]+t*dy,d=Math.hypot(p.x-cx,p.y-cy);if(d<p.r+4&&held&&p.vy>0){p.vy=-Math.max(8,Math.abs(p.vy)+3);p.vx+=(p.x-pivot[0])*.035+(left?1.3:-1.3);addScore(25);}}
+function step(){
+ if(charging)charge=clamp(charge+1,0,35);
+ if(ball&&ball.launched&&!gameOver){
+  const p=ball;p.vy+=.19;p.x+=p.vx;p.y+=p.vy;p.vx*=.999;p.vy*=.999;
+  p.trail.push([p.x,p.y]);if(p.trail.length>8)p.trail.shift();
+  // Outer rails and shooter lane
+  if(p.x<51&&p.y<530){p.x=51;p.vx=Math.abs(p.vx)*.82;}
+  if(p.x>369&&p.y<530){p.x=369;p.vx=-Math.abs(p.vx)*.82;}
+  if(p.y<48){p.y=48;p.vy=Math.abs(p.vy)*.8;}
+  if(p.x>338&&p.y>480&&p.x<370){p.x=370;p.vx=-Math.abs(p.vx)*.75;}
+  walls.forEach(poly=>{for(let i=0;i<poly.length-1;i++)reflectSegment(p,poly[i],poly[i+1]);});
+  bumpers.forEach(c=>hitCircle(p,c));targets.forEach(t=>hitTarget(p,t));
+  flipper(p,true,leftHeld);flipper(p,false,rightHeld);
+  // Slingshots at lower sides
+  if(p.y>455&&p.y<545&&p.x<95&&p.vx<0){p.vx=4.4;p.vy-=2.2;addScore(50);}
+  if(p.y>455&&p.y<545&&p.x>325&&p.vx>0){p.vx=-4.4;p.vy-=2.2;addScore(50);}
+  p.vx=clamp(p.vx,-13,13);p.vy=clamp(p.vy,-15,15);
+  if(p.y>690){drain();}
+ }
+ bumpers.forEach(c=>c.flash=Math.max(0,c.flash-1));targets.forEach(t=>t.hit=Math.max(0,t.hit-1));if(shake>0)shake--;
+ if(toastTimer>0){toastTimer--;if(toastTimer===0&&!encounter)$('status').textContent='Keep the ball in play. Hit targets to attract wild Pokémon.';}
+}
+function rounded(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function draw(){
+ ctx.save();if(shake)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+ // playfield
+ let g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#1b5260');g.addColorStop(1,'#102b39');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ // decorative lanes
+ ctx.strokeStyle='#7fc5b955';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(57,50);ctx.lineTo(57,520);ctx.moveTo(363,50);ctx.lineTo(363,520);ctx.stroke();
+ ctx.fillStyle='#d9f0d6';ctx.font='bold 13px system-ui';ctx.textAlign='center';ctx.fillText('KANTO FIELD',210,75);
+ // targets
+ targets.forEach((t,i)=>{ctx.fillStyle=t.hit?'#fff0a8':'#e6b84f';rounded(t.x-t.w/2,t.y-7,t.w,14,5);ctx.fill();ctx.strokeStyle='#fff2b4';ctx.lineWidth=2;ctx.stroke();ctx.fillStyle='#4b3820';ctx.font='bold 8px system-ui';ctx.fillText(i===2?'CAPTURE':'BONUS',t.x,t.y+3);});
+ // bumpers
+ bumpers.forEach((c,i)=>{ctx.beginPath();ctx.arc(c.x,c.y,c.r+4,0,Math.PI*2);ctx.fillStyle='#e6b84f';ctx.fill();ctx.beginPath();ctx.arc(c.x,c.y,c.r,0,Math.PI*2);ctx.fillStyle=c.flash?'#fff4a8':['#e56a5e','#6bc5d5','#7bc88a'][i];ctx.fill();ctx.strokeStyle='#fff3c7';ctx.lineWidth=3;ctx.stroke();ctx.fillStyle='#18303b';ctx.font='bold 12px system-ui';ctx.fillText(['1UP','100','BONUS'][i],c.x,c.y+4);});
+ // slingshots
+ ctx.fillStyle='#e76c58';ctx.beginPath();ctx.moveTo(48,485);ctx.lineTo(103,535);ctx.lineTo(48,535);ctx.closePath();ctx.fill();ctx.beginPath();ctx.moveTo(372,485);ctx.lineTo(317,535);ctx.lineTo(372,535);ctx.closePath();ctx.fill();
+ // side guides
+ ctx.strokeStyle='#b8d6d4';ctx.lineWidth=7;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(51,540);ctx.lineTo(110,625);ctx.moveTo(369,540);ctx.lineTo(310,625);ctx.stroke();
+ // flippers
+ drawFlipper(true,leftHeld);drawFlipper(false,rightHeld);
+ // shooter lane
+ ctx.fillStyle='#254e5d';ctx.fillRect(337,475,31,190);ctx.strokeStyle='#9ac5c5';ctx.lineWidth=2;ctx.strokeRect(337,475,31,190);
+ ctx.fillStyle='#b9d7d4';ctx.font='9px system-ui';ctx.fillText('LAUNCH',352,490);
+ // encounter target beacon
+ if(encounter){ctx.beginPath();ctx.arc(210,405,49+Math.sin(Date.now()/130)*3,0,Math.PI*2);ctx.strokeStyle='#ffe47a';ctx.lineWidth=4;ctx.stroke();ctx.fillStyle='#fff3a5';ctx.font='bold 12px system-ui';ctx.fillText(encounter.emoji+' '+encounter.name,210,455);}
+ // ball
+ if(ball){ball.trail.forEach((pt,i)=>{ctx.globalAlpha=(i+1)/ball.trail.length*.22;ctx.beginPath();ctx.arc(pt[0],pt[1],ball.r*(i+1)/ball.trail.length,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();});ctx.globalAlpha=1;ctx.beginPath();ctx.arc(ball.x,ball.y,ball.r,0,Math.PI*2);ctx.fillStyle='#f4f7fa';ctx.fill();ctx.strokeStyle='#8da5b5';ctx.lineWidth=2;ctx.stroke();ctx.beginPath();ctx.arc(ball.x-3,ball.y-3,3,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();}
+ // plunger charge meter
+ if(!ball?.launched){ctx.fillStyle='#132333';ctx.fillRect(342,535,20,100);ctx.fillStyle='#f1c75b';ctx.fillRect(345,632-charge*2.4,14,charge*2.4);ctx.strokeStyle='#e9d99b';ctx.strokeRect(342,535,20,100);}
+ ctx.restore();
+}
+function drawFlipper(left,held){let pivot=left?[125,595]:[295,595],len=94,angle=left?(held?-.62:.22):(held?Math.PI+.62:Math.PI-.22),tip=[pivot[0]+Math.cos(angle)*len,pivot[1]+Math.sin(angle)*len];ctx.lineCap='round';ctx.strokeStyle='#f2d16c';ctx.lineWidth=17;ctx.beginPath();ctx.moveTo(...pivot);ctx.lineTo(...tip);ctx.stroke();ctx.strokeStyle='#fff0ae';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(...pivot);ctx.lineTo(...tip);ctx.stroke();ctx.beginPath();ctx.arc(...pivot,10,0,Math.PI*2);ctx.fillStyle='#c89b42';ctx.fill();}
+function frame(){step();draw();requestAnimationFrame(frame);}
+function bindHold(id,set){const el=$(id);const down=e=>{e.preventDefault();set(true);el.classList.add('down');};const up=e=>{e.preventDefault();set(false);el.classList.remove('down');};el.addEventListener('pointerdown',down);['pointerup','pointercancel','pointerleave'].forEach(ev=>el.addEventListener(ev,up));}
+bindHold('left',v=>leftHeld=v);bindHold('right',v=>rightHeld=v);
+$('launch').addEventListener('pointerdown',e=>{e.preventDefault();startCharge();$('launch').classList.add('down');});
+['pointerup','pointercancel','pointerleave'].forEach(ev=>$('launch').addEventListener(ev,e=>{e.preventDefault();$('launch').classList.remove('down');releaseCharge();}));
+$('launch').addEventListener('click',()=>{if(gameOver)launch();});
+$('message').addEventListener('click',hide);
+canvas.addEventListener('pointerdown',e=>{if(gameOver)return;const r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W;if(!ball?.launched&&x>300)startCharge();else if(x<W/2)leftHeld=true;else rightHeld=true;});
+canvas.addEventListener('pointerup',()=>{leftHeld=false;rightHeld=false;releaseCharge();});
+canvas.addEventListener('pointercancel',()=>{leftHeld=false;rightHeld=false;releaseCharge();});
+updateHud();show('WELCOME, TRAINER','Hold LAUNCH to charge the plunger. Release to fire. Hold the left and right buttons to flip.');frame();
+})();
+</script>
+</body></html>
